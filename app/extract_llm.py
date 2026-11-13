@@ -13,13 +13,18 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+
 import requests
 
 from .extract import parse_amount, parse_date
 
 API_URL = "https://api.groq.com/openai/v1/chat/completions"
-TEXT_MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
-VISION_MODEL = os.environ.get("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
+# Groq retires models often (Llama 3.3 70B and Llama 4 Scout are gone). Override with env vars, and see
+# GET /api/ai/models for what your key can use. If a model returns 404, the next one in the list is tried.
+TEXT_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")  # text only
+VISION_MODEL = os.environ.get("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")  # reads page images
+FALLBACK_TEXT = ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
+FALLBACK_VISION = ["qwen/qwen3.8-27b"]
 RISK_REVIEW = os.environ.get("AI_RISK_REVIEW", "on").lower() != "off"
 MAX_IMAGE_B64 = 3_800_000  # Groq limit for base64 images is 4 MB
 
@@ -61,35 +66,89 @@ def available() -> bool:
     return bool(os.environ.get("GROQ_API_KEY"))
 
 
-def _chat(messages: list, model: str, max_tokens: int = 1200) -> dict:
-    if not available():
-        raise LLMError("GROQ_API_KEY is not set")
-    body = {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens,
-            "response_format": {"type": "json_object"}}
+def _post(body: dict):
+    """One request with a single retry for rate limits and blips (free tier: about 30 requests a minute)."""
     response = None
     for attempt in range(2):
         try:
             response = requests.post(API_URL, headers={"Authorization": f"Bearer {os.environ['GROQ_API_KEY']}"},
-                                     json=body, timeout=45)
+                                     json=body, timeout=60)
         except requests.RequestException as exc:
             raise LLMError(f"Groq request failed: {exc}") from exc
         if response.status_code in (429, 500, 502, 503) and attempt == 0:
             try:
-                wait = min(float(response.headers.get("retry-after", 2)), 15)  # free tier: 30 requests a minute
+                wait = min(float(response.headers.get("retry-after", 2)), 15)
             except ValueError:
                 wait = 2
             time.sleep(wait)
             continue
         break
-    if response.status_code != 200:
-        raise LLMError(f"Groq returned {response.status_code}: {response.text[:200]}")
+    return response
+
+
+def _parse_json(content: str) -> dict:
+    """Reasoning models can wrap the answer in <think> text, so take the first JSON object."""
+    content = re.sub(r"<think>.*?</think>", "", content or "", flags=re.S).strip()
     try:
-        data = json.loads(response.json()["choices"][0]["message"]["content"])
-    except (KeyError, IndexError, ValueError) as exc:
-        raise LLMError("Groq returned no JSON") from exc
+        data = json.loads(content)
+    except ValueError:
+        found = re.search(r"\{.*\}", content, re.S)
+        if not found:
+            raise LLMError("The model returned no JSON")
+        try:
+            data = json.loads(found.group())
+        except ValueError as exc:
+            raise LLMError("The model returned invalid JSON") from exc
     if not isinstance(data, dict):
-        raise LLMError("Groq returned no JSON object")
+        raise LLMError("The model returned no JSON object")
     return data
+
+
+def _chat(messages: list, model: str, max_tokens: int = 1200) -> dict:
+    global TEXT_MODEL, VISION_MODEL
+    if not available():
+        raise LLMError("GROQ_API_KEY is not set")
+    vision = any(isinstance(m.get("content"), list) for m in messages)
+    candidates = [model] + [m for m in (FALLBACK_VISION if vision else FALLBACK_TEXT) if m != model]
+    last = None
+    for name in candidates:
+        reasoning = name.startswith("openai/gpt-oss")
+        body = {"model": name, "messages": messages, "temperature": 0, "response_format": {"type": "json_object"},
+                # Reasoning tokens count against the limit, so leave room for them.
+                "max_tokens": max(max_tokens, 1500) if reasoning else max_tokens}
+        if reasoning:
+            body["reasoning_effort"] = "low"
+        response = _post(body)
+        if response.status_code in (400, 404) and "model" in response.text.lower():
+            last = response  # retired or unavailable model: try the next one
+            continue
+        if response.status_code != 200:
+            raise LLMError(f"Groq returned {response.status_code}: {response.text[:200]}")
+        try:
+            content = response.json()["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, ValueError) as exc:
+            raise LLMError("Groq returned no content") from exc
+        data = _parse_json(content)
+        if name != model:  # remember the model that worked
+            if vision:
+                VISION_MODEL = name
+            else:
+                TEXT_MODEL = name
+        return data
+    raise LLMError(f"No Groq model available (tried {', '.join(candidates)}): {last.text[:160] if last is not None else ''}")
+
+
+def list_models() -> list[str]:
+    """Model ids this key can use right now, straight from Groq."""
+    if not available():
+        raise LLMError("GROQ_API_KEY is not set")
+    try:
+        response = requests.get("https://api.groq.com/openai/v1/models",
+                                headers={"Authorization": f"Bearer {os.environ['GROQ_API_KEY']}"}, timeout=20)
+        response.raise_for_status()
+        return sorted(m["id"] for m in response.json()["data"])
+    except (requests.RequestException, KeyError, ValueError) as exc:
+        raise LLMError(f"Could not list models: {exc}") from exc
 
 
 def render_first_page(pdf_path: str) -> bytes | None:
@@ -130,7 +189,7 @@ def extract(text: str, image: bytes | None = None) -> dict:
     else:
         user = instruction + "\n<invoice>\n" + text[:20000] + "\n</invoice>"
         model = TEXT_MODEL
-    return _chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}], model)
+    return _chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}], model, 2000)
 
 
 INJECTION_RE = re.compile(
@@ -158,7 +217,7 @@ def verified_risk_flags(llm: dict, text: str) -> list[dict]:
 def ping() -> dict:
     """Pre-flight check for the demo: proves the key, the model and the network work."""
     start = time.perf_counter()
-    _chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": 'Return JSON {"ok": true}'}], TEXT_MODEL, 20)
+    _chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": 'Return JSON {"ok": true}'}], TEXT_MODEL, 100)
     return {"ok": True, "model": TEXT_MODEL, "vision_model": VISION_MODEL, "ms": round((time.perf_counter() - start) * 1000)}
 
 

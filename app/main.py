@@ -177,6 +177,15 @@ def ai_test():
     except extract_llm.LLMError as err:
         raise HTTPException(502, str(err))
 
+@app.get("/api/ai/models")
+def ai_models():
+    """Which Groq models this key can use right now."""
+    try:
+        return {"models": extract_llm.list_models(), "using": {"text": extract_llm.TEXT_MODEL, "vision": extract_llm.VISION_MODEL}}
+    except extract_llm.LLMError as err:
+        raise HTTPException(502, str(err))
+
+
 @app.post("/api/reset")
 def reset():
     # Goes through the worker, so it waits for any run in progress instead of cutting it off.
