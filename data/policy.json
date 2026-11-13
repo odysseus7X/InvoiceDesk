@@ -1,0 +1,14 @@
+{
+  "buyer_name": "Brightwater Foods Inc.",
+  "tolerance_pct": 2.0,
+  "tolerance_abs": 250.0,
+  "tax_rate_tolerance_pts": 0.5,
+  "rounding_tolerance": 0.05,
+  "duplicate_window_days": 10,
+  "min_field_confidence": 0.70,
+  "auto_approve_limit": 50000.0,
+  "implied_po_min_score": 0.75,
+  "implied_po_ambiguity_margin": 0.05,
+  "max_invoice_age_days": 180,
+  "max_future_days": 3
+}

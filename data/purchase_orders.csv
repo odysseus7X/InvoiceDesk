@@ -1,0 +1,10 @@
+po_number,vendor_id,description,currency,net_amount,tax_rate_pct,status,buyer_owner
+PO-4460,V001,Office furniture and printer supplies for Q4,USD,3240.00,8.25,open,M. Rivera
+PO-4471,V002,Warehouse process redesign consulting - three milestones,USD,60000.00,0,open,J. Okafor
+PO-4488,V003,Corrugated shipping cartons and pallet wrap,GBP,4800.00,20,open,S. Lindqvist
+PO-4489,V003,Printed product labels,GBP,1250.00,20,open,S. Lindqvist
+PO-4495,V004,Blanket order - regional freight FY26,USD,60000.00,0,open,M. Rivera
+PO-4502,V005,Conveyor bearings and drive belts,USD,14800.00,8.25,open,J. Okafor
+PO-4510,V006,Annual inventory software licence and onboarding,USD,12000.00,0,open,S. Lindqvist
+PO-4515,V007,Monthly facility cleaning - October,USD,2150.00,0,open,M. Rivera
+PO-4390,V001,Breakroom refit,USD,1800.00,8.25,closed,M. Rivera

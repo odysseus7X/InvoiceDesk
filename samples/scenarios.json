@@ -1,0 +1,18 @@
+[
+  {"key": "happy", "file": "01_northgate_clean.pdf", "group": "Happy path", "title": "Clean invoice, exact PO match",
+   "why": "Text PDF, itemised, tax shown separately, and a clear PO reference. Should go straight through.", "expected": "APPROVED"},
+  {"key": "tolerance", "file": "02_cobalt_close_amount.pdf", "group": "Happy path", "title": "Close but not exact",
+   "why": "1.5% over the PO, inside tolerance. Stopping for this would waste AP time.", "expected": "APPROVED"},
+  {"key": "split2", "file": "03_alder_milestone2.pdf", "group": "Edge 1: split PO", "title": "Milestone 2 of a split PO",
+   "why": "Same amount as milestone 1. Must not be mistaken for a duplicate, because the dates are two months apart.", "expected": "APPROVED"},
+  {"key": "split3", "file": "04_alder_milestone3.pdf", "group": "Edge 1: split PO", "title": "Milestone 3 goes over the PO",
+   "why": "Under the PO on its own. Only tracking the running total shows that the PO is overspent. Run after milestone 2.", "expected": "NEEDS_REVIEW"},
+  {"key": "scan", "file": "05_kestrel_scan_no_po.pdf", "group": "Edge 2: scan, implied PO", "title": "Scanned, no PO, tax inside total",
+   "why": "Image only, so OCR is needed. No PO quoted, and VAT is inside the total. Suggests the right PO but will not approve on a guess.", "expected": "NEEDS_REVIEW"},
+  {"key": "duplicate", "file": "06_summit_reissued.pdf", "group": "Edge 3: hidden duplicate", "title": "Re-issued invoice with a new number",
+   "why": "New file, new date, number changed to INV-2291-R. Every rule but duplicate detection passes, and the blanket PO has room.", "expected": "NEEDS_REVIEW"},
+  {"key": "bank", "file": "07_harbor_new_bank.pdf", "group": "Edge 4: bank change", "title": "Perfect invoice, new bank account",
+   "why": "PO, amount and vendor are all right. Only the bank account changed: this is how invoice fraud looks. Goes to Treasury with no email reply.", "expected": "NEEDS_REVIEW"},
+  {"key": "missing", "file": "08_larkspur_missing_fields.pdf", "group": "Also handled", "title": "No invoice number or date",
+   "why": "Cannot be recorded or checked for duplicates. Sent back with a drafted email instead of guessing.", "expected": "REJECTED"}
+]

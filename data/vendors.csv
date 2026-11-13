@@ -1,0 +1,9 @@
+vendor_id,name,aliases,status,country,currency,bank_account,bank_routing,contact_email,contact_phone
+V001,Northgate Office Supply Co.,Northgate Office Supply|Northgate Supply,active,US,USD,4471009921,021000089,ar@northgate-supply.example,+1 212 555 0142
+V002,Alder & Finch Consulting LLC,Alder and Finch Consulting|Alder & Finch,active,US,USD,7730215564,026009593,billing@alderfinch.example,+1 646 555 0177
+V003,Kestrel Packaging Ltd,Kestrel Packaging,active,UK,GBP,30419982,20-45-71,accounts@kestrelpack.example,+44 20 7946 0133
+V004,Summit Freight Logistics Inc.,Summit Freight|Summit Freight Logistics,active,US,USD,5582037714,121000358,invoices@summitfreight.example,+1 415 555 0119
+V005,Harbor Industrial Parts Inc.,Harbor Industrial|Harbor Industrial Parts,active,US,USD,6120948837,011000138,ar@harborparts.example,+1 617 555 0160
+V006,Cobalt Ridge Software Inc.,Cobalt Ridge|Cobalt Ridge Software,active,US,USD,2298410076,322271627,finance@cobaltridge.example,+1 213 555 0188
+V007,Larkspur Cleaning Services LLC,Larkspur Cleaning|Larkspur Cleaning Services,active,US,USD,9034417725,071000013,office@larkspurclean.example,+1 312 555 0105
+V008,Drayton Metals Corp.,Drayton Metals,blocked,US,USD,1187340092,043000096,ar@draytonmetals.example,+1 412 555 0151

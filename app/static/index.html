@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InvoiceDesk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/"><span class="mark" aria-hidden="true"></span>InvoiceDesk</a>
+  <nav>
+    <a href="#/" data-nav="dashboard">Dashboard</a>
+    <a href="#/review" data-nav="review">Review queue <span id="queue-count" class="pill" hidden></span></a>
+    <a href="#/data" data-nav="data">Vendors, POs &amp; rules</a>
+  </nav>
+  <a class="btn primary" href="#/new">Process invoices</a>
+</header>
+<main id="view"></main>
+<div id="toast" role="status" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
