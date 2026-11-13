@@ -22,6 +22,7 @@ STAGES = [
 # Stages finish in milliseconds. A short pause lets a viewer follow them. Recorded times leave it out.
 PACING_S = float(os.environ.get("STAGE_PACING_MS", "450")) / 1000
 _WORST = {"reject": "fail", "review": "warn", "note": "warn"}
+_ISSUE = ("reject", "review", "note")
 
 
 def now() -> str:
@@ -63,7 +64,7 @@ class Run:
 
 def _add_checks(stage: dict, checks: list):
     stage["checks"] += [asdict(c) for c in checks]
-    bad = [c for c in checks if c.outcome in ("reject", "review", "note")]
+    bad = [c for c in checks if c.outcome in _ISSUE]
     if bad:
         stage["summary"] = bad[0].message
     else:
@@ -83,15 +84,42 @@ def _finish_stopped(run: Run, ex, check: rules.Check, status_from: str):
         decision = rules.decide([check], ex, None, None)
         _add_checks(stage, [check])
         stage["summary"] = decision["headline"]
+        decision["explanation"] = _explain(decision, [check])
     _save_final(run, ex, decision)
 
 
 def _save_final(run: Run, ex: dict, decision: dict):
+    # Every decision carries a written reason, even when the AI is off or a run fails.
+    decision.setdefault("explanation", {"text": decision["headline"], "source": "template"})
     db.update_run(run.id, state="done", decision_status=decision["status"], final_status=decision["status"],
                   finished_at=now(), duration_ms=run.work_ms, stages=run.stages, decision=decision, extracted=ex,
                   vendor=ex.get("vendor_name"), invoice_number=ex.get("invoice_number"), total=ex.get("total"),
                   currency=ex.get("currency"), po_number=(decision.get("po_view") or {}).get("po_number") or ex.get("po_number"),
                   owner=decision.get("owner"))
+
+
+def _explain(decision: dict, checks: list) -> dict:
+    """Plain-English reasoning. The rules already decided; this only explains, using their results and nothing else.
+    The template (built from the rule messages) is shown if the AI is off, fails, or states a figure that is not in the checks."""
+    template = " ".join([decision["headline"]] + [c.message for c in checks if c.outcome in _ISSUE][:4])
+    if not extract_llm.available():
+        return {"text": template, "source": "template"}
+    return extract_llm.explain_decision(f'{decision["status"]}: {decision["headline"]}', [asdict(c) for c in checks],
+                                        str(decision.get("owner") or ""), template)
+
+
+def _ai_checks(ex: dict, text: str) -> list:
+    """Checks raised by AI or by text aimed at software. They can only add a hold, never remove one."""
+    checks = []
+    signals = extract_llm.injection_signals(text)
+    if signals:
+        checks.append(rules.Check("INJECTION", "No instructions aimed at software", "review",
+                                  f"The document contains wording aimed at an AI or software (\"{signals[0][:60]}\"). "
+                                  "It was treated as data and ignored, but a person should look at this invoice.", rules.AP))
+    for flag in ex.get("ai_flags", []):
+        checks.append(rules.Check("AI_RISK", "AI risk review", "review",
+                                  f"AI flagged: {flag['concern']} (document says \"{flag['quote'][:80]}\"). A person should confirm.", rules.AP))
+    return checks
 
 
 def process(run_id: str):
@@ -140,24 +168,34 @@ def _process(run: Run, row: dict):
     with run.stage("extract") as stage:
         base = 0.95 * (doc.ocr_confidence / 100 if doc.ocr_confidence is not None else 1)
         ex = extract.extract(doc.text, policy["buyer_name"], base_confidence=base)
+        ai = {"used": False, "model": None, "saw_page_image": False, "flags": 0}
         if extract_llm.available():
             try:
-                ex = extract_llm.merge(ex, extract_llm.extract(doc.text), doc.text, base)
-            except Exception as err:
-                ex["notes"].append(f"Claude was not reachable ({type(err).__name__}), so rules alone read this invoice.")
+                # Scans also go to the vision model as an image, so a poor OCR read can be corrected by looking at the page.
+                image = extract_llm.render_first_page(path) if doc.method != "text_layer" else None
+                llm = extract_llm.extract(doc.text, image=image)
+                ex = extract_llm.merge(ex, llm, doc.text, base)
+                ex["ai_flags"] = extract_llm.verified_risk_flags(llm, doc.text)
+                ai = {"used": True, "model": extract_llm.VISION_MODEL if image else extract_llm.TEXT_MODEL,
+                      "saw_page_image": bool(image), "flags": len(ex["ai_flags"])}
+            except Exception as err:  # Any AI failure falls back to the rule parser, so a demo cannot break on it.
+                ex["notes"].append(f"The AI reader was not available ({type(err).__name__}: {str(err)[:120]}), so rules alone read this invoice.")
         else:
-            ex["notes"].append("Read by the rule parser. Set ANTHROPIC_API_KEY to add Claude for unfamiliar layouts.")
+            ex["notes"].append("Read by the rule parser. Set GROQ_API_KEY to add the AI reader for unfamiliar layouts.")
         found = sum(1 for k in ("vendor_name", "invoice_number", "invoice_date", "po_number", "total", "currency") if ex.get(k))
         stage["summary"] = f"{found} of 6 key fields found, {len(ex['line_items'])} line items"
         if ex["line_items"] == []:
             stage["summary"] = f"{found} of 6 key fields found; amounts are bundled with no itemised lines"
-        stage["detail"] = {"method": ex["method"], "notes": ex["notes"]}
+        if ai["used"]:
+            stage["summary"] += f". Read by rules and AI ({ai['model'].split('/')[-1]})"
+        stage["detail"] = {"method": ex["method"], "notes": ex["notes"], "ai": ai, "evidence": ex.get("evidence")}
     db.update_run(run.id, extracted=ex, vendor=ex.get("vendor_name"), invoice_number=ex.get("invoice_number"),
                   total=ex.get("total"), currency=ex.get("currency"))
 
     checks = []
     with run.stage("validate") as stage:
         found = rules.check_document(ex, policy, extract.today())
+        found += _ai_checks(ex, doc.text)
         _add_checks(stage, found)
         checks += found
 
@@ -180,6 +218,7 @@ def _process(run: Run, row: dict):
 
     with run.stage("decision") as stage:
         decision = rules.decide(checks, ex, vendor, po_view)
+        decision["explanation"] = _explain(decision, checks)
         stage["summary"] = decision["headline"]
         stage["status"] = {"APPROVED": "done", "NEEDS_REVIEW": "warn", "REJECTED": "fail"}[decision["status"]]
         if decision["status"] != "REJECTED":

@@ -161,9 +161,21 @@ def reference():
         pos.append({**po, "vendor": (ref.vendor_by_id(po["vendor_id"]) or {}).get("name"),
                     "billed": round(sum(r["net"] or 0 for r in rows if r["state"] == "approved"), 2),
                     "pending": round(sum(r["net"] or 0 for r in rows if r["state"] == "pending"), 2)})
-    return {"vendors": ref.vendors, "pos": pos, "policy": ref.policy, "claude_enabled": extract_llm.available(),
+    return {"vendors": ref.vendors, "pos": pos, "policy": ref.policy,
+            "claude_enabled": extract_llm.available(),  # kept so the current UI does not break
+            "ai_enabled": extract_llm.available(), "ai_provider": "Groq",
+            "ai_models": {"text": extract_llm.TEXT_MODEL, "vision": extract_llm.VISION_MODEL},
             "history": [r for r in ledger if r["source"] == "history"]}
 
+@app.post("/api/ai/test")
+def ai_test():
+    """Run this before recording: proves the key, model and network work."""
+    if not extract_llm.available():
+        raise HTTPException(400, "GROQ_API_KEY is not set.")
+    try:
+        return extract_llm.ping()
+    except extract_llm.LLMError as err:
+        raise HTTPException(502, str(err))
 
 @app.post("/api/reset")
 def reset():
