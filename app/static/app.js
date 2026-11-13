@@ -4,6 +4,7 @@ let stream = null, poll = null, filter = 'all', search = '';
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money = (v, c) => v == null ? '—' : new Intl.NumberFormat('en-US', {style: 'currency', currency: c || 'USD'}).format(v);
 const when = iso => iso ? new Date(iso).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : '—';
+const shortModel = m => String(m || '').split('/').pop();
 const LABEL = {APPROVED: 'Approved', NEEDS_REVIEW: 'Needs review', REJECTED: 'Rejected'};
 const api = async (path, opts) => {
   const r = await fetch(path, opts);
@@ -146,35 +147,52 @@ function stepHtml(s, open) {
   const checks = s.checks || [];
   const text = s.detail && s.detail.text;
   const notes = (s.detail && s.detail.notes) || [];
+  const ai = s.key === 'extract' && s.detail && s.detail.ai;
   const hasMore = checks.length || text || notes.length;
   return `<li class="step ${s.status}"><span class="dot" aria-hidden="true">${DOT[s.status] || ''}</span>
     <div class="step-head"><span>${esc(s.label)}</span><span class="ms">${s.ms != null ? s.ms + ' ms' : ''}</span></div>
     ${s.summary ? `<div class="step-sum">${esc(s.summary)}</div>` : ''}
+    ${ai && ai.used ? `<div class="chip">AI reader · ${esc(shortModel(ai.model))}${ai.saw_page_image ? ' · looked at the page image' : ''}${ai.flags ? ` · ${ai.flags} risk flag${ai.flags > 1 ? 's' : ''}` : ''}</div>` : ''}
     ${hasMore ? `<details data-k="${s.key}" ${open.has(s.key) ? 'open' : ''}><summary>Details</summary>
       ${checks.map(c => `<div class="chk ${c.outcome}"><i aria-label="${c.outcome}">${MARK[c.outcome]}</i><div><strong>${esc(c.title)}</strong><br>${esc(c.message)}</div></div>`).join('')}
       ${notes.map(n => `<div class="dim">${esc(n)}</div>`).join('')}
       ${text ? `<pre class="raw">${esc(text)}</pre>` : ''}</details>` : ''}</li>`;
 }
 
-function fieldsCard(ex) {
+function fieldsCard(run) {
+  const ex = run.extracted;
   if (!ex || !ex.method) return '';
   const c = ex.confidence || {};
+  const evidence = ex.evidence || {};
+  const extract = (run.stages || []).find(s => s.key === 'extract');
+  const ai = extract && extract.detail && extract.detail.ai;
+  const notes = ex.notes || [];
   const row = (label, key, fmt) => {
     const v = ex[key];
     const low = v != null && c[key] != null && c[key] < 0.7;
-    return `<dt>${label}</dt><dd>${v == null ? '<span class="missing">Not found</span>' : esc(fmt ? fmt(v) : v)}${low ? '<span class="lowc">check this</span>' : ''}</dd>`;
+    const byAi = v != null && String(evidence[key] || '').startsWith('model');
+    return `<dt>${label}</dt><dd>${v == null ? '<span class="missing">Not found</span>' : esc(fmt ? fmt(v) : v)}${byAi ? '<span class="aitag" title="Read by the AI and found in the document">AI</span>' : ''}${low ? '<span class="lowc">check this</span>' : ''}</dd>`;
   };
   const cur = ex.currency;
   const m = v => money(v, cur);
   const tax = ex.tax_inclusive ? `Inside the total${ex.tax_rate != null ? ` at ${ex.tax_rate}%` : ''}` : (ex.tax_amount != null ? `Shown separately` : 'None shown');
   const lines = ex.line_items || [];
+  const readBy = ai && ai.used
+    ? `Rules and AI (${esc(shortModel(ai.model))})${ai.saw_page_image ? ', page image included' : ''}`
+    : 'Rule parser only';
+  const aiNote = ai && ai.used
+    ? (notes.length
+        ? `<div class="aibox"><b>How the AI was checked</b>${notes.map(n => `<div>${esc(n)}</div>`).join('')}</div>`
+        : '<div class="aibox"><b>How the AI was checked</b><div>Every value the AI gave was found in the document, or matched the rules.</div></div>')
+    : '';
   return `<div class="card"><h2>What we read from the invoice</h2>
     <dl class="fields">${row('Vendor', 'vendor_name')}${row('Invoice no.', 'invoice_number')}${row('Invoice date', 'invoice_date')}
     <dt>PO reference</dt><dd>${ex.po_number ? esc(ex.po_number) : '<span class="dim">None quoted</span>'}</dd>
     ${ex.subtotal != null ? row('Subtotal', 'subtotal', m) : ''}${ex.tax_amount != null ? row('Tax', 'tax_amount', m) : ''}${row('Total', 'total', m)}
     <dt>Tax treatment</dt><dd>${tax}</dd>
     ${ex.bank_account ? `<dt>Bank account</dt><dd class="mono">…${esc(String(ex.bank_account).slice(-4))}</dd>` : ''}
-    <dt>Read by</dt><dd>${ex.method === 'claude' ? 'Claude, checked against the document' : 'Rule parser'}</dd></dl>
+    <dt>Read by</dt><dd>${readBy}</dd></dl>
+    ${aiNote}
     ${lines.length ? `<table style="margin-top:.8rem"><thead><tr><th style="padding-left:0">Line item</th><th class="num">Qty</th><th class="num">Unit</th><th class="num">Amount</th></tr></thead><tbody>
       ${lines.map(l => `<tr><td style="padding-left:0">${esc(l.description)}</td><td class="num">${l.qty}</td><td class="num">${m(l.unit_price)}</td><td class="num">${m(l.amount)}</td></tr>`).join('')}</tbody></table>` : ''}
   </div>`;
@@ -208,9 +226,14 @@ function verdict(run) {
   }
   const r = run.review;
   const final = run.final_status;
+  const x = d.explanation;
+  const why = x && x.text
+    ? `<div class="why"><small>Why this decision · ${x.source === 'llm' ? '<span class="aitag">AI</span> explained from the check results' : 'summary from the rules'}</small><p>${esc(x.text)}</p></div>`
+    : '';
   return `<div class="verdict ${final}">
     <h1>${r ? (r.action === 'approve' ? 'Approved by reviewer' : 'Rejected by reviewer') : esc(d.headline)}</h1>
     <p>${r ? 'The process held this invoice for the reason below. A person then made the final decision.' : esc(d.summary)}</p>
+    ${why}
     ${d.reasons.length ? `<ul class="reasons">${d.reasons.map(x => `<li><small>${esc(x.title)}${x.owner ? ' · ' + esc(x.owner) : ''}</small>${esc(x.message)}</li>`).join('')}</ul>` : ''}
     ${r ? `<div class="next"><b>${esc(r.reviewer)}</b> decided on ${when(r.at)}: “${esc(r.note)}”</div>` : `<div class="next"><b>Next step:</b> ${esc(d.next_action)}</div>`}
   </div>`;
@@ -257,7 +280,7 @@ const runSub = run => `Received ${when(run.created_at)}${run.duration_ms != null
 
 function mainCol(run) {
   return `${verdict(run)}${reviewCard(run)}
-    <div class="grid2">${fieldsCard(run.extracted)}<div class="stack">${poCard(run.decision && run.decision.po_view)}${emailCard(run)}</div></div>
+    <div class="grid2">${fieldsCard(run)}<div class="stack">${poCard(run.decision && run.decision.po_view)}${emailCard(run)}</div></div>
     <details class="card" id="doc"><summary style="cursor:pointer;font-weight:600">Original invoice</summary><iframe class="pdf" title="Invoice PDF" loading="lazy" src="/api/runs/${run.id}/file"></iframe></details>`;
 }
 
@@ -290,6 +313,8 @@ function runView(id) {
 async function dataView() {
   const d = await api('/api/reference');
   const p = d.policy;
+  const aiOn = d.ai_enabled ?? d.claude_enabled;
+  const models = d.ai_models ? `${shortModel(d.ai_models.text)} for text, ${shortModel(d.ai_models.vision)} for page images` : '';
   const rules = [
     ['Allowed over PO', `The smaller of ${p.tolerance_pct}% or ${money(p.tolerance_abs)}`],
     ['Automatic approval limit', `Under ${money(p.auto_approve_limit)}`],
@@ -301,8 +326,8 @@ async function dataView() {
   ];
   $view.innerHTML = `<div class="head"><div><h1>Vendors, POs &amp; rules</h1><p class="sub">The procurement data and policy each invoice is checked against. Sample data for ${esc(p.buyer_name)}.</p></div></div>
     <div class="grid2" style="margin-bottom:1rem"><div class="card"><h2>Approval rules</h2><dl class="fields">${rules.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl></div>
-    <div class="card"><h2>Who decides</h2><p style="margin-top:0">Rules decide. AI can only read the document, and anything it reads must be found in the file.</p>
-      <p class="dim" style="margin-bottom:0">Claude reading: ${d.claude_enabled ? 'on' : 'off, using the rule parser'}. The worst check sets the outcome: any reject rejects; any review holds; otherwise approve.</p></div></div>
+    <div class="card"><h2>Who decides</h2><p style="margin-top:0"><b>Rules decide.</b> The AI reads messy invoices, raises fraud warnings and explains each decision in plain words. Anything it reads must be found in the document, and a warning can only add a hold, never remove one.</p>
+      <p class="dim" style="margin-bottom:0">AI reader: ${aiOn ? `on${models ? ' (' + esc(models) + ')' : ''}` : 'off, using the rule parser only'}. The worst check sets the outcome: any reject rejects; any review holds; otherwise approve.</p></div></div>
     <h2 class="tabs-title">Purchase orders</h2><div class="tablewrap"><table><thead><tr><th>PO</th><th>Vendor</th><th>For</th><th>Status</th><th class="num">PO amount</th><th class="num">Billed</th><th class="num">On hold</th><th class="num">Left</th></tr></thead><tbody>
     ${d.pos.map(x => `<tr><td class="mono">${esc(x.po_number)}</td><td>${esc(x.vendor)}</td><td class="dim">${esc(x.description)}</td><td>${esc(x.status)}</td>
       <td class="num">${money(x.net_amount, x.currency)}</td><td class="num">${money(x.billed, x.currency)}</td><td class="num">${money(x.pending, x.currency)}</td><td class="num">${money(x.net_amount - x.billed, x.currency)}</td></tr>`).join('')}</tbody></table></div>

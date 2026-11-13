@@ -1,6 +1,7 @@
 """Runs one invoice through the stages and saves each step as it happens, so the UI can show it live."""
 import hashlib
 import os
+import re
 import time
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -108,6 +109,16 @@ def _explain(decision: dict, checks: list) -> dict:
                                         str(decision.get("owner") or ""), template)
 
 
+_BANK_WORDS = re.compile(r"bank|account|iban|sort\s*code|routing|payment details", re.I)
+
+
+def _split_flags(ex: dict) -> tuple:
+    """AI flags about bank details are folded into the bank check, so one problem is not counted twice."""
+    flags = ex.get("ai_flags", [])
+    bank = [f for f in flags if _BANK_WORDS.search(f["concern"] + " " + f["quote"])]
+    return bank, [f for f in flags if f not in bank]
+
+
 def _ai_checks(ex: dict, text: str) -> list:
     """Checks raised by AI or by text aimed at software. They can only add a hold, never remove one."""
     checks = []
@@ -116,9 +127,27 @@ def _ai_checks(ex: dict, text: str) -> list:
         checks.append(rules.Check("INJECTION", "No instructions aimed at software", "review",
                                   f"The document contains wording aimed at an AI or software (\"{signals[0][:60]}\"). "
                                   "It was treated as data and ignored, but a person should look at this invoice.", rules.AP))
-    for flag in ex.get("ai_flags", []):
+    for flag in _split_flags(ex)[1]:
         checks.append(rules.Check("AI_RISK", "AI risk review", "review",
                                   f"AI flagged: {flag['concern']} (document says \"{flag['quote'][:80]}\"). A person should confirm.", rules.AP))
+    return checks
+
+
+def _fold_bank_flags(checks: list, ex: dict) -> list:
+    """If the rules already found changed bank details, the invoice's own wording is extra evidence on that check.
+    If the rules found no difference, the AI's bank concern stands alone and goes to Treasury."""
+    bank_flags = _split_flags(ex)[0]
+    if not bank_flags:
+        return checks
+    quote = bank_flags[0]["quote"][:100]
+    bank = next((c for c in checks if c.id == "BANK" and c.outcome == "review"), None)
+    if bank:
+        bank.message += f' The invoice text also says "{quote}", which points the same way.'
+        bank.evidence["invoice_says"] = quote
+    else:
+        checks.append(rules.Check("AI_RISK", "AI risk review", "review",
+                                  f'AI flagged the bank wording ("{quote}"), but the bank details did not differ from our records. '
+                                  "Treasury should confirm.", rules.TREASURY))
     return checks
 
 
@@ -202,6 +231,7 @@ def _process(run: Run, row: dict):
     with run.stage("vendor") as stage:
         vendor, found = rules.check_vendor(ex, ref)
         found += rules.check_bank(ex, vendor)
+        found = _fold_bank_flags(found, ex)
         _add_checks(stage, found)
         checks += found
 

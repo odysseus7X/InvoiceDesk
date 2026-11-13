@@ -1,0 +1,9 @@
+/* Extra styles for the AI parts of the UI. Load after style.css. */
+.why { background: rgba(255,255,255,.72); border-radius: 6px; padding: .6rem .8rem; margin-top: .75rem; border-left: 3px solid var(--accent); }
+.why small { display: block; color: var(--muted); font-size: .77rem; margin-bottom: .15rem; }
+.why p { margin: 0; }
+.aitag { display: inline-block; font-size: .68rem; font-weight: 700; letter-spacing: .04em; color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: .02rem .32rem; margin-left: .35rem; vertical-align: .05em; }
+.chip { display: inline-block; font-size: .76rem; color: var(--accent); background: var(--accent-soft); border-radius: 99px; padding: .08rem .55rem; margin-top: .3rem; }
+.aibox { margin-top: .8rem; padding: .55rem .7rem; background: var(--paper); border-radius: 6px; font-size: .84rem; color: var(--muted); }
+.aibox b { display: block; color: var(--ink); font-weight: 600; margin-bottom: .15rem; }
+.aibox div + div { margin-top: .2rem; }
