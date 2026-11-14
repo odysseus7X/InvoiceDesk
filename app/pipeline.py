@@ -100,20 +100,15 @@ def _save_final(run: Run, ex: dict, decision: dict):
 
 
 def _explain(decision: dict, checks: list, ex: dict | None = None) -> dict:
-    """AI-written summary built from the rule results. The template is the rule-written summary, used if the AI is
-    off, fails, or breaks a guard (new numbers, mislabelled amounts, status codes, announcing the decision)."""
+    """Summary = opening line written by code (invoice, vendor, total) + 1 to 2 sentences from the AI about what was
+    checked and what stood out. The AI is never given money figures. If it is off, fails or breaks a guard, the
+    rule-written summary is used instead."""
     template = decision["summary"]
     if not extract_llm.available():
         return {"text": template, "source": "template"}
-    # Labelled amounts, so the AI cannot invent a label such as calling the PO amount a billed amount.
-    pv = decision.get("po_view") or {}
-    labels = {"po_net": "PO amount (before tax)", "billed": "already billed on the PO", "pending": "on hold on the PO",
-              "this_invoice": "this invoice (before tax)", "tolerance": "allowed over the PO"}
-    amounts = {label: pv[k] for k, label in labels.items() if pv.get(k) is not None}
-    context = f'{decision["status"]}: {decision["headline"]}. Rule summary: {decision["summary"]}'
-    ex = ex or {}
+    context = f'{decision["status"]}: {decision["headline"]}.'
     return extract_llm.explain_decision(context, [asdict(c) for c in checks], str(decision.get("owner") or ""),
-                                        template, amounts, ex.get("total"), ex.get("currency") or pv.get("currency"))
+                                        template, extract_llm.opening_line(ex))
 
 
 def _apply_explanation(decision: dict, checks: list, ex: dict | None = None):
