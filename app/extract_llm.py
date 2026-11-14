@@ -414,6 +414,29 @@ def _money(value: float, currency: str | None) -> str:
     return f"{symbol}{value:,.2f}" if symbol else f"{currency} {value:,.2f}"
 
 
+_SUFFIX = {"INC": "Inc.", "INC.": "Inc.", "LLC": "LLC", "LLP": "LLP", "LTD": "Ltd", "LTD.": "Ltd", "PLC": "PLC",
+           "CO": "Co.", "CO.": "Co.", "CORP": "Corp.", "CORP.": "Corp.", "GMBH": "GmbH", "AG": "AG"}
+_SMALL = {"THE", "AND", "OF", "FOR"}
+
+
+def _tidy_name(name: str) -> str:
+    """Invoices often print the vendor in capitals. Show 'Summit Freight Logistics Inc.' for those, and leave names
+    that are already mixed case exactly as printed."""
+    if not name.isupper():
+        return name
+    words = []
+    for w in name.split():
+        if w in _SUFFIX:
+            words.append(_SUFFIX[w])
+        elif w in _SMALL:
+            words.append(w.lower())
+        elif not w.isalpha() or len(w) <= 3:
+            words.append(w)  # short acronyms such as HIP, and symbols such as &, stay as they are
+        else:
+            words.append(w.capitalize())
+    return " ".join(words)
+
+
 def opening_line(ex: dict | None) -> str:
     """'Invoice INV-1 from Vendor for $1,234.00.' built from the extracted fields by code, not by the AI."""
     ex = ex or {}
@@ -422,7 +445,7 @@ def opening_line(ex: dict | None) -> str:
         return ""
     head = f"Invoice {number}" if number else "Invoice"
     if vendor:
-        head += f" from {vendor}"
+        head += f" from {_tidy_name(str(vendor))}"
     if total is not None:
         head += f" for {_money(total, ex.get('currency'))}"
     return head + "."
@@ -440,7 +463,10 @@ def explain_decision(decision: str, checks: list[dict], owner: str, template_tex
                                              default=str))
     user = ("Write 1 to 2 plain sentences for an AP lead about this invoice. The opening sentence naming the "
             "invoice, vendor and amount is added separately, so do not name them. Say in plain words what was "
-            "checked, what stood out, and what that means for the invoice. You are not given any money figures "
+            "checked, what stood out, and what that means for the invoice. Check outcomes mean: pass = passed; note = "
+            "passed with a remark, which is not a failure and does not stop approval; review = needs a person to "
+            "look; reject = failed. Do not list the passed checks one by one: name only the checks that raised an "
+            "issue or a remark, and say the rest passed. You are not given any money figures "
             "(they show as [amount]) and must not write any; describe amounts in words, for example 'slightly over "
             "the PO but within the allowed limit'. Never write status codes such as NEEDS_REVIEW, and do not use "
             "the words therefore, consequently or thus. Mention only checks that appear in the facts. If any check "
@@ -456,7 +482,8 @@ def explain_decision(decision: str, checks: list[dict], owner: str, template_tex
     announces = (re.search(r"NEEDS_REVIEW|\bAPPROVED\b|\bREJECTED\b", text)
                  or re.search(r"\b(?:therefore|consequently|thus)\b", text, re.I))
     clean = (text and len(text) <= 500 and not _MONEY.search(text) and _numbers_of(text) <= allowed
-             and not announces and not (issues and _ALL_PASSED.search(text)))
+             and not announces and not (issues and _ALL_PASSED.search(text))
+             and not (not issues and re.search(r"passed except|except the|failed", text, re.I)))
     if clean:
         return {"text": f"{opener} {text}".strip(), "source": "llm"}
     return {"text": template_text, "source": "template"}
