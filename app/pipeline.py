@@ -85,7 +85,7 @@ def _finish_stopped(run: Run, ex, check: rules.Check, status_from: str):
         decision = rules.decide([check], ex, None, None)
         _add_checks(stage, [check])
         stage["summary"] = decision["headline"]
-        _apply_explanation(decision, [check])
+        _apply_explanation(decision, [check], ex)
     _save_final(run, ex, decision)
 
 
@@ -99,7 +99,7 @@ def _save_final(run: Run, ex: dict, decision: dict):
                   owner=decision.get("owner"))
 
 
-def _explain(decision: dict, checks: list) -> dict:
+def _explain(decision: dict, checks: list, ex: dict | None = None) -> dict:
     """AI-written summary built from the rule results. The template is the rule-written summary, used if the AI is
     off, fails, or breaks a guard (new numbers, mislabelled amounts, status codes, announcing the decision)."""
     template = decision["summary"]
@@ -111,14 +111,15 @@ def _explain(decision: dict, checks: list) -> dict:
               "this_invoice": "this invoice (before tax)", "tolerance": "allowed over the PO"}
     amounts = {label: pv[k] for k, label in labels.items() if pv.get(k) is not None}
     context = f'{decision["status"]}: {decision["headline"]}. Rule summary: {decision["summary"]}'
+    ex = ex or {}
     return extract_llm.explain_decision(context, [asdict(c) for c in checks], str(decision.get("owner") or ""),
-                                        template, amounts)
+                                        template, amounts, ex.get("total"), ex.get("currency") or pv.get("currency"))
 
 
-def _apply_explanation(decision: dict, checks: list):
+def _apply_explanation(decision: dict, checks: list, ex: dict | None = None):
     """The verified AI summary replaces the rule summary on screen. The rule wording is kept for the audit trail.
     Checks, owner and next step stay rule-written: the bank callback instruction is never paraphrased."""
-    explanation = _explain(decision, checks)
+    explanation = _explain(decision, checks, ex)
     decision["explanation"] = explanation
     if explanation["source"] == "llm":
         decision["summary_rules"] = decision["summary"]
@@ -264,7 +265,7 @@ def _process(run: Run, row: dict):
 
     with run.stage("decision") as stage:
         decision = rules.decide(checks, ex, vendor, po_view)
-        _apply_explanation(decision, checks)
+        _apply_explanation(decision, checks, ex)
         stage["summary"] = decision["headline"]
         stage["status"] = {"APPROVED": "done", "NEEDS_REVIEW": "warn", "REJECTED": "fail"}[decision["status"]]
         if decision["status"] != "REJECTED":

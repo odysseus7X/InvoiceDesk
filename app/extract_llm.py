@@ -403,6 +403,15 @@ def _numbers_of(text: str) -> set:
     return out
 
 
+_LITERAL_LABELS = re.compile(r"\(before tax\)|this invoice \(|already billed on the PO|labelled_amounts|amounts\[", re.I)
+_ONE_DECIMAL_MONEY = re.compile(r"[$£€]\s?[\d,]+\.\d(?!\d)")
+
+
+def _money(value: float, currency: str | None) -> str:
+    symbol = CURRENCY_SYMBOLS.get(currency or "USD")
+    return f"{symbol}{value:,.2f}" if symbol else f"{currency} {value:,.2f}"
+
+
 def _mislabelled(text: str, amounts: dict) -> bool:
     """True if the text puts the word 'billed' straight in front of the PO amount. Number checking cannot catch a
     wrong label, so this looks for the one known mistake (calling the PO amount a billed amount)."""
@@ -418,23 +427,31 @@ def _mislabelled(text: str, amounts: dict) -> bool:
     return False
 
 
-def explain_decision(decision: str, checks: list[dict], owner: str, template_text: str,
-                     amounts: dict | None = None) -> dict:
+def explain_decision(decision: str, checks: list[dict], owner: str, template_text: str, amounts: dict | None = None,
+                     invoice_total: float | None = None, currency: str | None = None) -> dict:
     """Writes the summary an AP lead reads first, from the rule results only. Returns {"text", "source": "llm" |
     "template"}. Falls back to template_text if the model fails, uses a number that is not in the facts, mislabels
-    the PO amount, is too long, announces the decision, or writes a status code."""
+    the PO amount, pastes a field label into the sentence, is too long, announces the decision, or writes a
+    status code."""
     amounts = amounts or {}
+    shown = {label: _money(v, currency) for label, v in amounts.items()}
+    if invoice_total is not None:
+        shown = {"invoice total as printed": _money(invoice_total, currency), **shown}
     passed = sum(c.get("outcome") in ("pass", "note") for c in checks)
     issues = sum(c.get("outcome") in ("review", "reject") for c in checks)
-    facts = json.dumps({"decision": decision, "owner": owner, "labelled_amounts": amounts, "checks_passed": passed,
+    facts = json.dumps({"decision": decision, "owner": owner, "amounts": shown, "checks_passed": passed,
                         "checks_total": len(checks), "issues": issues, "checks": checks}, default=str)
-    user = ("Write the 2 to 3 sentence summary an AP lead reads first for this invoice. Name the invoice, vendor and "
-            "amount, say in plain words what was checked and what stood out, and what the outcome means (approved, "
-            "held or rejected). Never write status codes such as NEEDS_REVIEW and do not use the words therefore, "
-            "consequently or thus. Describe any amount only with the exact label it has in labelled_amounts or in "
-            "the check message, and never call a PO amount a billed amount. Only say everything else passed if that "
-            "is what the facts show. Use only the facts below, with no new numbers or checks, and do not tell anyone "
-            'to pay or call (the next step is shown separately). Return JSON: {"explanation": string}.\n' + facts)
+    user = ("Write the 2 to 3 sentence summary an AP lead reads first for this invoice, in plain natural English. "
+            "Name the invoice number, the vendor and the invoice total (for example: 'Invoice X from Vendor Y for "
+            "$1,234.00 ...'). Say what was checked, what stood out, and what that means for the invoice. "
+            "Money figures in 'amounts' are already formatted: copy them exactly, with two decimals. The keys of "
+            "'amounts' only tell you what each figure is. Describe a figure in your own words (for example 'the PO "
+            "amount of $48,000.00' or 'already billed $12,000.00'), never copy a key, and never write brackets such "
+            "as (before tax). Never write status codes such as NEEDS_REVIEW, and do not use the words therefore, "
+            "consequently or thus. Never call a PO amount a billed amount. If any check raised an issue, do not say "
+            "that all checks passed; say which check raised it and that the others passed. Use only the facts below, "
+            "with no new numbers or checks, and do not tell anyone to pay or call (the next step is shown "
+            'separately). Return JSON: {"explanation": string}.\n' + facts)
     try:
         data = _chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}], TEXT_MODEL, 500)
     except LLMError:
@@ -443,6 +460,9 @@ def explain_decision(decision: str, checks: list[dict], owner: str, template_tex
     allowed = _numbers_of(facts) | set(float(i) for i in range(len(checks) + 1))  # allows "9 of 10 checks"
     announces = (re.search(r"NEEDS_REVIEW|\bAPPROVED\b|\bREJECTED\b", text)
                  or re.search(r"\b(?:therefore|consequently|thus)\b", text, re.I))
-    if text and len(text) <= 700 and _numbers_of(text) <= allowed and not announces and not _mislabelled(text, amounts):
+    clean = (text and len(text) <= 700 and _numbers_of(text) <= allowed and not announces
+             and not _LITERAL_LABELS.search(text) and not _ONE_DECIMAL_MONEY.search(text)
+             and not _mislabelled(text, amounts))
+    if clean:
         return {"text": text, "source": "llm"}
     return {"text": template_text, "source": "template"}
