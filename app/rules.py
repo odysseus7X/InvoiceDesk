@@ -217,7 +217,7 @@ def check_duplicates(ex: dict, vendor: dict | None, sha256: str, ledger: list, p
             if reasons:
                 return [Check("DUPLICATE", title, "review",
                               f"Possible duplicate of {r['invoice_number']} ({money(r['total'], cur)}, {r['invoice_date']}): "
-                              f"same vendor, same amount, and {' and '.join(reasons)}. It could be a re-issue, so a person "
+                              f"same vendor, same amount, and {', and '.join(reasons)}. It could be a re-issue, so a person "
                               "should decide. Paying it would pay this amount twice.", AP,
                               vendor_ask=f"Is invoice {number} a replacement for {r['invoice_number']}, or a new charge? "
                                          "Please confirm.",
@@ -388,7 +388,7 @@ def decide(checks: list, ex: dict, vendor: dict | None, po_view: dict | None) ->
     rejects = [c for c in checks if c.outcome == "reject"]
     reviews = [c for c in checks if c.outcome == "review"]
     notes = [c for c in checks if c.outcome == "note"]
-    label = f"Invoice {ex.get('invoice_number') or '(no number)'} from {ex.get('vendor_name') or 'unknown vendor'} for {money(ex.get('total'), cur)}"
+    label = f"Invoice {ex.get('invoice_number') or '(no number)'} from {(vendor or {}).get('name') or ex.get('vendor_name') or 'unknown vendor'} for {money(ex.get('total'), cur)}"
     bad = rejects or reviews
     owner = next((o for o in _OWNER_RANK if any(c.owner == o for c in bad)), None)
     passed = sum(c.outcome in ("pass", "note") for c in checks)

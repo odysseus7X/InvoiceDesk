@@ -227,13 +227,15 @@ function verdict(run) {
   const r = run.review;
   const final = run.final_status;
   const x = d.explanation;
-  const why = x && x.text
-    ? `<div class="why"><small>Why this decision · ${x.source === 'llm' ? '<span class="aitag">AI</span> explained from the check results' : 'summary from the rules'}</small><p>${esc(x.text)}</p></div>`
+  // One summary only. When the AI wrote it (and passed the guards) it is tagged, and the rule wording is one click away.
+  const note = !r && x && x.source === 'llm'
+    ? `<div class="aisum"><span class="aitag">AI</span> Summary written by AI from the rule results. The rules made the decision.
+        <details><summary>Show the rule wording</summary>${esc(d.summary_rules || '')}</details></div>`
     : '';
   return `<div class="verdict ${final}">
     <h1>${r ? (r.action === 'approve' ? 'Approved by reviewer' : 'Rejected by reviewer') : esc(d.headline)}</h1>
     <p>${r ? 'The process held this invoice for the reason below. A person then made the final decision.' : esc(d.summary)}</p>
-    ${why}
+    ${note}
     ${d.reasons.length ? `<ul class="reasons">${d.reasons.map(x => `<li><small>${esc(x.title)}${x.owner ? ' · ' + esc(x.owner) : ''}</small>${esc(x.message)}</li>`).join('')}</ul>` : ''}
     ${r ? `<div class="next"><b>${esc(r.reviewer)}</b> decided on ${when(r.at)}: “${esc(r.note)}”</div>` : `<div class="next"><b>Next step:</b> ${esc(d.next_action)}</div>`}
   </div>`;

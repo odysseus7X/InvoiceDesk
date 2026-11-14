@@ -85,7 +85,7 @@ def _finish_stopped(run: Run, ex, check: rules.Check, status_from: str):
         decision = rules.decide([check], ex, None, None)
         _add_checks(stage, [check])
         stage["summary"] = decision["headline"]
-        decision["explanation"] = _explain(decision, [check])
+        _apply_explanation(decision, [check])
     _save_final(run, ex, decision)
 
 
@@ -100,13 +100,29 @@ def _save_final(run: Run, ex: dict, decision: dict):
 
 
 def _explain(decision: dict, checks: list) -> dict:
-    """Plain-English reasoning. The rules already decided; this only explains, using their results and nothing else.
-    The template (built from the rule messages) is shown if the AI is off, fails, or states a figure that is not in the checks."""
-    template = " ".join([decision["headline"]] + [c.message for c in checks if c.outcome in _ISSUE][:4])
+    """AI-written summary built from the rule results. The template is the rule-written summary, used if the AI is
+    off, fails, or breaks a guard (new numbers, mislabelled amounts, status codes, announcing the decision)."""
+    template = decision["summary"]
     if not extract_llm.available():
         return {"text": template, "source": "template"}
-    return extract_llm.explain_decision(f'{decision["status"]}: {decision["headline"]}', [asdict(c) for c in checks],
-                                        str(decision.get("owner") or ""), template)
+    # Labelled amounts, so the AI cannot invent a label such as calling the PO amount a billed amount.
+    pv = decision.get("po_view") or {}
+    labels = {"po_net": "PO amount (before tax)", "billed": "already billed on the PO", "pending": "on hold on the PO",
+              "this_invoice": "this invoice (before tax)", "tolerance": "allowed over the PO"}
+    amounts = {label: pv[k] for k, label in labels.items() if pv.get(k) is not None}
+    context = f'{decision["status"]}: {decision["headline"]}. Rule summary: {decision["summary"]}'
+    return extract_llm.explain_decision(context, [asdict(c) for c in checks], str(decision.get("owner") or ""),
+                                        template, amounts)
+
+
+def _apply_explanation(decision: dict, checks: list):
+    """The verified AI summary replaces the rule summary on screen. The rule wording is kept for the audit trail.
+    Checks, owner and next step stay rule-written: the bank callback instruction is never paraphrased."""
+    explanation = _explain(decision, checks)
+    decision["explanation"] = explanation
+    if explanation["source"] == "llm":
+        decision["summary_rules"] = decision["summary"]
+        decision["summary"] = explanation["text"]
 
 
 _BANK_WORDS = re.compile(r"bank|account|iban|sort\s*code|routing|payment details", re.I)
@@ -248,7 +264,7 @@ def _process(run: Run, row: dict):
 
     with run.stage("decision") as stage:
         decision = rules.decide(checks, ex, vendor, po_view)
-        decision["explanation"] = _explain(decision, checks)
+        _apply_explanation(decision, checks)
         stage["summary"] = decision["headline"]
         stage["status"] = {"APPROVED": "done", "NEEDS_REVIEW": "warn", "REJECTED": "fail"}[decision["status"]]
         if decision["status"] != "REJECTED":

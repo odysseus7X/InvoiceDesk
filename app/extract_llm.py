@@ -391,7 +391,7 @@ def suggest_po(fields: dict, candidates: list[dict]) -> dict | None:
     return {"po_number": chosen, "reason": str(data.get("reason", ""))[:300]} if chosen else None
 
 
-# ---------- Stage 8: explanation (the decision is already made by the rules) ----------
+# ---------- Stage 8: summary (the decision is already made by the rules) ----------
 
 def _numbers_of(text: str) -> set:
     out = set()
@@ -403,20 +403,46 @@ def _numbers_of(text: str) -> set:
     return out
 
 
-def explain_decision(decision: str, checks: list[dict], owner: str, template_text: str) -> dict:
-    """checks: [{"name": "PO balance", "status": "warn", "detail": "Remaining 4,900.00; invoice 4,800.00"}, ...].
-    Returns {"text", "source": "llm" | "template"}. Falls back to template_text if the model fails or uses a
-    number that is not in the check results."""
-    facts = json.dumps({"decision": decision, "owner": owner, "checks": checks}, default=str)
-    user = ("Explain this accounts payable decision to an AP lead in 2 to 4 plain sentences. Use only the facts "
-            "below. Do not change the decision, invent numbers, or mention checks that are not listed. Return JSON: "
-            '{"explanation": string}.\n' + facts)
+def _mislabelled(text: str, amounts: dict) -> bool:
+    """True if the text puts the word 'billed' straight in front of the PO amount. Number checking cannot catch a
+    wrong label, so this looks for the one known mistake (calling the PO amount a billed amount)."""
+    po = amounts.get("PO amount (before tax)")
+    if po is None:
+        return False
+    others = [amounts.get("already billed on the PO"), amounts.get("this invoice (before tax)")]
+    if po in others:  # the same figure really is billed or invoiced, so the wording may be right
+        return False
+    for fmt in {f"{po:,.2f}", f"{po:,.0f}"}:
+        if re.search(r"billed[^.$£€\d]{0,30}[$£€]?\s?" + re.escape(fmt), text, re.I):
+            return True
+    return False
+
+
+def explain_decision(decision: str, checks: list[dict], owner: str, template_text: str,
+                     amounts: dict | None = None) -> dict:
+    """Writes the summary an AP lead reads first, from the rule results only. Returns {"text", "source": "llm" |
+    "template"}. Falls back to template_text if the model fails, uses a number that is not in the facts, mislabels
+    the PO amount, is too long, announces the decision, or writes a status code."""
+    amounts = amounts or {}
+    passed = sum(c.get("outcome") in ("pass", "note") for c in checks)
+    issues = sum(c.get("outcome") in ("review", "reject") for c in checks)
+    facts = json.dumps({"decision": decision, "owner": owner, "labelled_amounts": amounts, "checks_passed": passed,
+                        "checks_total": len(checks), "issues": issues, "checks": checks}, default=str)
+    user = ("Write the 2 to 3 sentence summary an AP lead reads first for this invoice. Name the invoice, vendor and "
+            "amount, say in plain words what was checked and what stood out, and what the outcome means (approved, "
+            "held or rejected). Never write status codes such as NEEDS_REVIEW and do not use the words therefore, "
+            "consequently or thus. Describe any amount only with the exact label it has in labelled_amounts or in "
+            "the check message, and never call a PO amount a billed amount. Only say everything else passed if that "
+            "is what the facts show. Use only the facts below, with no new numbers or checks, and do not tell anyone "
+            'to pay or call (the next step is shown separately). Return JSON: {"explanation": string}.\n' + facts)
     try:
-        data = _chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}], TEXT_MODEL, 400)
+        data = _chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}], TEXT_MODEL, 500)
     except LLMError:
         return {"text": template_text, "source": "template"}
     text = str(data.get("explanation", "")).strip()
-    allowed = _numbers_of(facts) | set(float(i) for i in range(len(checks) + 1))  # allows "2 of 5 checks"
-    if text and _numbers_of(text) <= allowed:
+    allowed = _numbers_of(facts) | set(float(i) for i in range(len(checks) + 1))  # allows "9 of 10 checks"
+    announces = (re.search(r"NEEDS_REVIEW|\bAPPROVED\b|\bREJECTED\b", text)
+                 or re.search(r"\b(?:therefore|consequently|thus)\b", text, re.I))
+    if text and len(text) <= 700 and _numbers_of(text) <= allowed and not announces and not _mislabelled(text, amounts):
         return {"text": text, "source": "llm"}
     return {"text": template_text, "source": "template"}
